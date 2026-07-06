@@ -97,6 +97,28 @@ static bool detect_steep_overhang(const PrintRegionConfig *config,
     return false;
 }
 
+// Orca: grow the neighbor region slices so that they reach the centerline of an external perimeter
+// running along the shared boundary (which is inset by half the external line width), with a quarter
+// width of tolerance. A visible outer wall borders air, so no neighbor region gets anywhere close.
+void PerimeterGenerator::init_neighbor_clip()
+{
+    m_neighbor_clip.clear();
+    if (this->neighbor_region_slices != nullptr && !this->neighbor_region_slices->empty())
+        m_neighbor_clip = offset(*this->neighbor_region_slices, 0.75f * float(this->ext_perimeter_flow.scaled_width()));
+}
+
+bool PerimeterGenerator::is_color_interface(const Polyline &centerline) const
+{
+    if (m_neighbor_clip.empty())
+        return false;
+    // Whole-loop granularity for now: reclassify when the majority of the centerline length
+    // coincides with a neighboring region. Per-segment splitting is left for a follow-up.
+    double coincident_length = 0.;
+    for (const Polyline &clipped : intersection_pl(Polylines{centerline}, m_neighbor_clip))
+        coincident_length += clipped.length();
+    return coincident_length > 0.5 * centerline.length();
+}
+
 static ExtrusionEntityCollection traverse_loops(const PerimeterGenerator &perimeter_generator, const PerimeterGeneratorLoops &loops, ThickPolylines &thin_walls,
     bool &steep_overhang_contour, bool &steep_overhang_hole, bool reverse_thin_wall_hole)
 {
@@ -115,6 +137,8 @@ static ExtrusionEntityCollection traverse_loops(const PerimeterGenerator &perime
         ExtrusionRole role;
         ExtrusionLoopRole loop_role;
         role = is_external ? erExternalPerimeter : erPerimeter;
+        if (is_external && perimeter_generator.is_color_interface(to_polyline(loop.polygon)))
+            role = erColorInterfacePerimeter;
         if (loop.is_internal_contour()) {
             // Note that we set loop role to ContourInternalPerimeter
             // also when loop is both internal and external (i.e.
@@ -382,6 +406,8 @@ static ExtrusionEntityCollection traverse_extrusions(const PerimeterGenerator& p
 
         const bool    is_external = extrusion->inset_idx == 0;
         ExtrusionRole role = is_external ? erExternalPerimeter : erPerimeter;
+        if (is_external && perimeter_generator.is_color_interface(to_polyline(Arachne::to_points(*extrusion))))
+            role = erColorInterfacePerimeter;
 
         const bool  is_contour = !extrusion->is_closed || pg_extrusion.is_contour;
         apply_fuzzy_skin(extrusion, perimeter_generator, is_contour);
@@ -1144,6 +1170,7 @@ static void reorient_perimeters(ExtrusionEntityCollection &entities, bool steep_
 void PerimeterGenerator::process_classic()
 {
     group_region_by_fuzzify(*this);
+    init_neighbor_clip();
 
     // other perimeters
     m_mm3_per_mm               		= this->perimeter_flow.mm3_per_mm();
@@ -2093,6 +2120,7 @@ void bringContoursToFront(std::vector<PerimeterGeneratorArachneExtrusion>& order
 void PerimeterGenerator::process_arachne()
 {
     group_region_by_fuzzify(*this);
+    init_neighbor_clip();
 
     // other perimeters
     m_mm3_per_mm = this->perimeter_flow.mm3_per_mm();
