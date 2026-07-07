@@ -111,21 +111,10 @@ void PerimeterGenerator::init_neighbor_clip()
     // are treated as buried.
     if (this->lower_slices == nullptr || this->upper_slices == nullptr)
         return;
-    const float margin = 0.75f * float(this->ext_perimeter_flow.scaled_width());
-    m_neighbor_clip = offset(*this->neighbor_region_slices, margin);
+    m_neighbor_clip = offset(*this->neighbor_region_slices, 0.75f * float(this->ext_perimeter_flow.scaled_width()));
     m_neighbor_clip = intersection(m_neighbor_clip, to_polygons(*this->upper_slices));
     if (!m_neighbor_clip.empty())
         m_neighbor_clip = intersection(m_neighbor_clip, to_polygons(*this->lower_slices));
-    if (!m_neighbor_clip.empty()) {
-        // A buried wall must also be away from air: the single wall of a one-line-wide painted band
-        // lies half a width from the neighbor AND half a width from the outside, and must keep the
-        // outer wall quality. Clip to the layer union shrunk by the same margin, so only centerlines
-        // with at least a full line of material towards the outside can be reclassified.
-        Polygons layer_union = to_polygons(*this->neighbor_region_slices);
-        for (const Surface &surface : this->slices->surfaces)
-            append(layer_union, to_polygons(surface.expolygon));
-        m_neighbor_clip = intersection(m_neighbor_clip, offset(union_(layer_union), -margin));
-    }
 }
 
 // Orca: split external perimeter centerline segments into buried color-interface parts (inside the
