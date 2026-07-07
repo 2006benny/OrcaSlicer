@@ -146,8 +146,10 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const LayerRe
         for (const Surface &surface : other_layerm->slices.surfaces)
             neighbor_region_slices.emplace_back(surface.expolygon);
     }
-    if (!neighbor_region_slices.empty())
+    if (!neighbor_region_slices.empty()) {
         g.neighbor_region_slices = &neighbor_region_slices;
+        g.layer_slices           = &this->layer()->lslices;
+    }
 
     if (this->layer()->object()->config().wall_generator.value == PerimeterGeneratorType::Arachne && !spiral_mode)
         g.process_arachne();

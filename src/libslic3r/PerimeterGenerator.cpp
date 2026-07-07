@@ -116,18 +116,13 @@ void PerimeterGenerator::init_neighbor_clip()
     m_neighbor_clip = intersection(m_neighbor_clip, to_polygons(*this->upper_slices));
     if (!m_neighbor_clip.empty())
         m_neighbor_clip = intersection(m_neighbor_clip, to_polygons(*this->lower_slices));
-    if (!m_neighbor_clip.empty()) {
+    if (!m_neighbor_clip.empty() && this->layer_slices != nullptr) {
         // A buried wall must also be away from air: the single wall of a one-line-wide painted band
         // lies half a width from the neighbor AND half a width from the outside, and must keep the
-        // outer wall quality. The layer union is morphologically closed (grow then shrink by half a
-        // width) before applying the margin: multi-material segmentation leaves hairline gaps
-        // between neighboring color regions, and shrinking the raw union would blow those gaps up
-        // into dead bands along the very boundaries being detected.
-        Polygons layer_union = to_polygons(*this->neighbor_region_slices);
-        for (const Surface &surface : this->slices->surfaces)
-            append(layer_union, to_polygons(surface.expolygon));
-        layer_union = offset(union_(layer_union), 0.5f * ext_width);
-        m_neighbor_clip = intersection(m_neighbor_clip, offset(layer_union, -0.5f * ext_width - 0.75f * ext_width));
+        // outer wall quality. Air is taken from the full layer outline (lslices), computed before
+        // the multi-material segmentation split the layer into color regions: unlike a union of the
+        // region slices it carries no hairline gaps along the color boundaries.
+        m_neighbor_clip = intersection(m_neighbor_clip, offset(*this->layer_slices, -0.75f * ext_width));
     }
 }
 

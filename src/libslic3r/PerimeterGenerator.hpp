@@ -81,6 +81,9 @@ public:
     // Orca: slices of all other regions of the same layer (different color/config). External
     // perimeters coinciding with them are buried color interfaces, not visible outer walls.
     const ExPolygons            *neighbor_region_slices = nullptr;
+    // Orca: full outline of the current layer (lslices, computed before the multi-material
+    // segmentation split it into color regions), used to keep walls close to air visible.
+    const ExPolygons            *layer_slices = nullptr;
     double                       layer_height;
     int                          layer_id;
     coordf_t                     slice_z;
