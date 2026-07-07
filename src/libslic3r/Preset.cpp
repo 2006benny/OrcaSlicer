@@ -1200,6 +1200,7 @@ static std::vector<std::string> s_Preset_print_options{
     "wall_maximum_deviation",
     "small_perimeter_speed",
     "small_perimeter_threshold",
+    "color_interface_speed",
     "small_support_perimeter_speed",
     "small_support_perimeter_threshold",
     "bridge_angle",

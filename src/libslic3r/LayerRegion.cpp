@@ -10,6 +10,7 @@
 #include "SVG.hpp"
 #include "Algorithm/RegionExpansion.hpp"
 
+#include <algorithm>
 #include <string>
 #include <map>
 
@@ -134,6 +135,19 @@ void LayerRegion::make_perimeters(const SurfaceCollection &slices, const LayerRe
     g.ext_perimeter_flow    = this->flow(frExternalPerimeter);
     g.overhang_flow         = this->bridging_flow(frPerimeter, object_config.thick_bridges);
     g.solid_infill_flow     = this->flow(frSolidInfill);
+
+    // Orca: collect the slices of all other regions of this layer (not merged into this call),
+    // so external perimeters running along another color/config region can be reclassified as
+    // buried color interfaces instead of visible outer walls.
+    ExPolygons neighbor_region_slices;
+    for (const LayerRegion *other_layerm : this->layer()->regions()) {
+        if (std::find(compatible_regions.begin(), compatible_regions.end(), other_layerm) != compatible_regions.end())
+            continue;
+        for (const Surface &surface : other_layerm->slices.surfaces)
+            neighbor_region_slices.emplace_back(surface.expolygon);
+    }
+    if (!neighbor_region_slices.empty())
+        g.neighbor_region_slices = &neighbor_region_slices;
 
     if (this->layer()->object()->config().wall_generator.value == PerimeterGeneratorType::Arachne && !spiral_mode)
         g.process_arachne();

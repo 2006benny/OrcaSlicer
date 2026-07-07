@@ -6532,7 +6532,8 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
     }
 
     if (m_config.set_other_flow_ratios) {
-        if (path.role() == erExternalPerimeter) {
+        // Color interface perimeters are geometrically the outermost loop of their region, so they follow the outer wall flow.
+        if (path.role() == erExternalPerimeter || path.role() == erColorInterfacePerimeter) {
             _mm3_per_mm *= m_config.outer_wall_flow_ratio;
         } else if (path.role() == erPerimeter) {
             _mm3_per_mm *= m_config.inner_wall_flow_ratio;
@@ -6573,7 +6574,9 @@ std::string GCode::_extrude(const ExtrusionPath &path, std::string description, 
             if (sloped) {
                 speed = std::min(speed, m_config.scarf_joint_speed.get_abs_value(speed));
             }
-        } 
+        } else if (path.role() == erColorInterfacePerimeter) {
+            speed = NOZZLE_CONFIG(color_interface_speed).get_abs_value(NOZZLE_CONFIG(inner_wall_speed));
+        }
         else if(path.role() == erInternalBridgeInfill) {
             speed = m_config.get_abs_value_at("internal_bridge_speed", cur_extruder_index());
         } else if (path.role() == erOverhangPerimeter || path.role() == erSupportTransition || path.role() == erBridgeInfill) {
@@ -7328,6 +7331,7 @@ std::string GCode::extrusion_role_to_string_for_parser(const ExtrusionRole & rol
         case erSupportMaterialInterface: return "SupportMaterialInterface";
         case erSupportTransition: return "SupportTransition";
         case erWipeTower: return "WipeTower";
+        case erColorInterfacePerimeter: return "ColorInterfacePerimeter";
         case erCustom:
         case erMixed:
         case erCount:
