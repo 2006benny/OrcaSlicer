@@ -111,10 +111,21 @@ void PerimeterGenerator::init_neighbor_clip()
     // are treated as buried.
     if (this->lower_slices == nullptr || this->upper_slices == nullptr)
         return;
-    m_neighbor_clip = offset(*this->neighbor_region_slices, 0.75f * float(this->ext_perimeter_flow.scaled_width()));
+    const float margin = 0.75f * float(this->ext_perimeter_flow.scaled_width());
+    m_neighbor_clip = offset(*this->neighbor_region_slices, margin);
     m_neighbor_clip = intersection(m_neighbor_clip, to_polygons(*this->upper_slices));
     if (!m_neighbor_clip.empty())
         m_neighbor_clip = intersection(m_neighbor_clip, to_polygons(*this->lower_slices));
+    if (!m_neighbor_clip.empty()) {
+        // A buried wall must also be away from air: the single wall of a one-line-wide painted band
+        // lies half a width from the neighbor AND half a width from the outside, and must keep the
+        // outer wall quality. Clip to the layer union shrunk by the same margin, so only centerlines
+        // with at least a full line of material towards the outside can be reclassified.
+        Polygons layer_union = to_polygons(*this->neighbor_region_slices);
+        for (const Surface &surface : this->slices->surfaces)
+            append(layer_union, to_polygons(surface.expolygon));
+        m_neighbor_clip = intersection(m_neighbor_clip, offset(union_(layer_union), -margin));
+    }
 }
 
 // Orca: split external perimeter centerline segments into buried color-interface parts (inside the
@@ -126,6 +137,21 @@ static void split_by_color_interface(const Polylines &subject, const Polygons &n
 {
     Polylines inside = intersection_pl(subject, neighbor_clip);
     visible = diff_pl(subject, neighbor_clip);
+    // Rejoin buried fragments split at a subject seam (Clipper cuts closed subjects at their first
+    // point). Real buried fragments are always separated by visible zones, so exactly coincident
+    // endpoints can only come from such a cut; without this the end trim below would land in the
+    // middle of a buried stretch instead of at the visible corners.
+    for (bool merged = true; merged;) {
+        merged = false;
+        for (size_t i = 0; i < inside.size() && !merged; ++i)
+            for (size_t j = 0; j < inside.size() && !merged; ++j) {
+                if (i == j || inside[i].last_point() != inside[j].first_point())
+                    continue;
+                inside[i].points.insert(inside[i].points.end(), inside[j].points.begin() + 1, inside[j].points.end());
+                inside.erase(inside.begin() + j);
+                merged = true;
+            }
+    }
     const double end_trim = 2. * ext_perimeter_scaled_width;
     const double min_core = 2. * ext_perimeter_scaled_width;
     for (Polyline &fragment : inside) {
@@ -481,6 +507,19 @@ static void split_by_color_interface(const ClipperLib_Z::Path &subject, const Cl
 {
     ClipperLib_Z::Paths inside = clip_extrusion(subject, neighbor_clip, ClipperLib_Z::ctIntersection);
     append(visible, clip_extrusion(subject, neighbor_clip, ClipperLib_Z::ctDifference));
+    // Rejoin buried fragments split at a subject seam, see the Polylines variant above.
+    for (bool merged = true; merged;) {
+        merged = false;
+        for (size_t i = 0; i < inside.size() && !merged; ++i)
+            for (size_t j = 0; j < inside.size() && !merged; ++j) {
+                if (i == j || inside[i].empty() || inside[j].empty() ||
+                    inside[i].back().x() != inside[j].front().x() || inside[i].back().y() != inside[j].front().y())
+                    continue;
+                inside[i].insert(inside[i].end(), inside[j].begin() + 1, inside[j].end());
+                inside.erase(inside.begin() + j);
+                merged = true;
+            }
+    }
     const double end_trim = 2. * ext_perimeter_scaled_width;
     const double min_core = 2. * ext_perimeter_scaled_width;
     for (ClipperLib_Z::Path &fragment : inside) {
