@@ -1212,6 +1212,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloatsOrPercentsNullable, small_perimeter_speed))
     ((ConfigOptionFloatsNullable,           small_perimeter_threshold))
     ((ConfigOptionFloatsOrPercentsNullable, color_interface_speed))
+    ((ConfigOptionFloatsNullable,           color_interface_transition_length))
     ((ConfigOptionFloatsOrPercentsNullable, small_support_perimeter_speed))
     ((ConfigOptionFloatsNullable,           small_support_perimeter_threshold))
     ((ConfigOptionFloat,                top_solid_infill_flow_ratio))

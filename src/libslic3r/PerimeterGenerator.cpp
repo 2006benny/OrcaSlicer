@@ -103,25 +103,49 @@ static bool detect_steep_overhang(const PrintRegionConfig *config,
 void PerimeterGenerator::init_neighbor_clip()
 {
     m_neighbor_clip.clear();
-    if (this->neighbor_region_slices != nullptr && !this->neighbor_region_slices->empty())
-        m_neighbor_clip = offset(*this->neighbor_region_slices, 0.75f * float(this->ext_perimeter_flow.scaled_width()));
+    if (this->neighbor_region_slices == nullptr || this->neighbor_region_slices->empty())
+        return;
+    // Keep full outer wall quality where the boundary wall is vertically exposed: on the first
+    // layer (visible from below) and wherever the layer above does not cover the wall (visible
+    // from above, e.g. the last layer of a color interface). Only walls covered on both sides
+    // are treated as buried.
+    if (this->lower_slices == nullptr || this->upper_slices == nullptr)
+        return;
+    m_neighbor_clip = offset(*this->neighbor_region_slices, 0.75f * float(this->ext_perimeter_flow.scaled_width()));
+    m_neighbor_clip = intersection(m_neighbor_clip, to_polygons(*this->upper_slices));
+    if (!m_neighbor_clip.empty())
+        m_neighbor_clip = intersection(m_neighbor_clip, to_polygons(*this->lower_slices));
 }
 
 // Orca: split external perimeter centerline segments into buried color-interface parts (inside the
-// grown neighbor regions) and visible parts. Buried fragments shorter than twice the external line
-// width are kept as visible external perimeter so the print speed does not flip-flop at transitions.
+// grown neighbor regions) and visible parts. The open ends of each buried fragment are trimmed back
+// by two external line widths so the visible outer wall extends past the corner and covers the line
+// ends; cores too short to be worth a speed change stay visible as well.
 static void split_by_color_interface(const Polylines &subject, const Polygons &neighbor_clip, coord_t ext_perimeter_scaled_width,
                                      Polylines &buried, Polylines &visible)
 {
-    buried  = intersection_pl(subject, neighbor_clip);
+    Polylines inside = intersection_pl(subject, neighbor_clip);
     visible = diff_pl(subject, neighbor_clip);
-    const double min_len = 2. * ext_perimeter_scaled_width;
-    for (auto it = buried.begin(); it != buried.end();)
-        if (it->length() < min_len) {
-            visible.emplace_back(std::move(*it));
-            it = buried.erase(it);
+    const double end_trim = 2. * ext_perimeter_scaled_width;
+    const double min_core = 2. * ext_perimeter_scaled_width;
+    for (Polyline &fragment : inside) {
+        // A fragment covering a whole closed loop has no exposed ends, keep it buried as-is.
+        if (fragment.first_point() == fragment.last_point()) {
+            buried.emplace_back(std::move(fragment));
+            continue;
+        }
+        if (fragment.length() < 2. * end_trim + min_core) {
+            visible.emplace_back(std::move(fragment));
+            continue;
+        }
+        Polyline head, rest, core, tail;
+        if (fragment.split_at_length(end_trim, &head, &rest) && rest.split_at_length(rest.length() - end_trim, &core, &tail)) {
+            visible.emplace_back(std::move(head));
+            visible.emplace_back(std::move(tail));
+            buried.emplace_back(std::move(core));
         } else
-            ++it;
+            visible.emplace_back(std::move(fragment));
+    }
 }
 
 static ExtrusionEntityCollection traverse_loops(const PerimeterGenerator &perimeter_generator, const PerimeterGeneratorLoops &loops, ThickPolylines &thin_walls,
@@ -415,23 +439,69 @@ static ClipperLib_Z::Paths clip_extrusion(const ClipperLib_Z::Path& subject, con
     return clipped_paths;
 }
 
+static double zpath_length(const ClipperLib_Z::Path &path)
+{
+    double len = 0.;
+    for (size_t i = 1; i < path.size(); ++i)
+        len += Vec2d(double(path[i].x() - path[i - 1].x()), double(path[i].y() - path[i - 1].y())).norm();
+    return len;
+}
+
+// Orca: cut a ClipperZ path at arc length `len` from its start; head receives [0, len], tail the
+// remainder. The z coordinate (per-junction width) is interpolated at the cut point.
+static void split_zpath_at_length(const ClipperLib_Z::Path &path, double len, ClipperLib_Z::Path &head, ClipperLib_Z::Path &tail)
+{
+    head.clear();
+    tail.clear();
+    head.push_back(path.front());
+    for (size_t i = 1; i < path.size(); ++i) {
+        const Vec2d  seg(double(path[i].x() - path[i - 1].x()), double(path[i].y() - path[i - 1].y()));
+        const double seg_len = seg.norm();
+        if (seg_len < len) {
+            head.push_back(path[i]);
+            len -= seg_len;
+        } else {
+            const double t = seg_len <= 0. ? 0. : len / seg_len;
+            const ClipperLib_Z::IntPoint cut(coord_t(double(path[i - 1].x()) + seg.x() * t),
+                                             coord_t(double(path[i - 1].y()) + seg.y() * t),
+                                             coord_t(double(path[i - 1].z()) + double(path[i].z() - path[i - 1].z()) * t));
+            head.push_back(cut);
+            tail.push_back(cut);
+            tail.insert(tail.end(), path.begin() + i, path.end());
+            return;
+        }
+    }
+}
+
 // Orca: ClipperZ variant of split_by_color_interface() for the Arachne generator, keeping the
-// per-junction widths carried in z. Same rule: buried fragments shorter than twice the external
-// line width stay visible so the print speed does not flip-flop at transitions.
+// per-junction widths carried in z. Same rules as the Polylines variant: trim the open ends of
+// buried fragments so the visible outer wall covers the transition, drop too-short cores.
 static void split_by_color_interface(const ClipperLib_Z::Path &subject, const ClipperLib_Z::Paths &neighbor_clip, coord_t ext_perimeter_scaled_width,
                                      ClipperLib_Z::Paths &buried, ClipperLib_Z::Paths &visible)
 {
     ClipperLib_Z::Paths inside = clip_extrusion(subject, neighbor_clip, ClipperLib_Z::ctIntersection);
     append(visible, clip_extrusion(subject, neighbor_clip, ClipperLib_Z::ctDifference));
-    const double min_len = 2. * ext_perimeter_scaled_width;
+    const double end_trim = 2. * ext_perimeter_scaled_width;
+    const double min_core = 2. * ext_perimeter_scaled_width;
     for (ClipperLib_Z::Path &fragment : inside) {
-        double len = 0.;
-        for (size_t i = 1; i < fragment.size(); ++i)
-            len += Vec2d(double(fragment[i].x() - fragment[i - 1].x()), double(fragment[i].y() - fragment[i - 1].y())).norm();
-        if (len < min_len)
-            visible.emplace_back(std::move(fragment));
-        else
+        if (fragment.size() < 2)
+            continue;
+        // A fragment covering a whole closed loop has no exposed ends, keep it buried as-is.
+        if (fragment.front().x() == fragment.back().x() && fragment.front().y() == fragment.back().y()) {
             buried.emplace_back(std::move(fragment));
+            continue;
+        }
+        const double len = zpath_length(fragment);
+        if (len < 2. * end_trim + min_core) {
+            visible.emplace_back(std::move(fragment));
+            continue;
+        }
+        ClipperLib_Z::Path head, rest, core, tail;
+        split_zpath_at_length(fragment, end_trim, head, rest);
+        split_zpath_at_length(rest, len - 2. * end_trim, core, tail);
+        visible.emplace_back(std::move(head));
+        visible.emplace_back(std::move(tail));
+        buried.emplace_back(std::move(core));
     }
 }
 
