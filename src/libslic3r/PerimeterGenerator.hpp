@@ -152,8 +152,9 @@ public:
     //BBS
     double      smaller_width_ext_mm3_per_mm()   const { return m_ext_mm3_per_mm_smaller_width; }
     Polygons    lower_slices_polygons() const { return m_lower_slices_polygons; }
-    // Orca: does the majority of this external perimeter centerline coincide with a neighboring region?
-    bool        is_color_interface(const Polyline &centerline) const;
+    // Orca: neighbor_region_slices grown to reach external perimeter centerlines, see init_neighbor_clip().
+    // External perimeter segments falling inside are buried color interfaces.
+    const Polygons& neighbor_clip() const { return m_neighbor_clip; }
 
 private:
     void init_neighbor_clip();
@@ -172,7 +173,6 @@ private:
     //BBS
     double      m_ext_mm3_per_mm_smaller_width;
     Polygons    m_lower_slices_polygons;
-    // Orca: neighbor_region_slices grown to reach external perimeter centerlines, see init_neighbor_clip().
     Polygons    m_neighbor_clip;
 };
 

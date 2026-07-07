@@ -107,16 +107,21 @@ void PerimeterGenerator::init_neighbor_clip()
         m_neighbor_clip = offset(*this->neighbor_region_slices, 0.75f * float(this->ext_perimeter_flow.scaled_width()));
 }
 
-bool PerimeterGenerator::is_color_interface(const Polyline &centerline) const
+// Orca: split external perimeter centerline segments into buried color-interface parts (inside the
+// grown neighbor regions) and visible parts. Buried fragments shorter than twice the external line
+// width are kept as visible external perimeter so the print speed does not flip-flop at transitions.
+static void split_by_color_interface(const Polylines &subject, const Polygons &neighbor_clip, coord_t ext_perimeter_scaled_width,
+                                     Polylines &buried, Polylines &visible)
 {
-    if (m_neighbor_clip.empty())
-        return false;
-    // Whole-loop granularity for now: reclassify when the majority of the centerline length
-    // coincides with a neighboring region. Per-segment splitting is left for a follow-up.
-    double coincident_length = 0.;
-    for (const Polyline &clipped : intersection_pl(Polylines{centerline}, m_neighbor_clip))
-        coincident_length += clipped.length();
-    return coincident_length > 0.5 * centerline.length();
+    buried  = intersection_pl(subject, neighbor_clip);
+    visible = diff_pl(subject, neighbor_clip);
+    const double min_len = 2. * ext_perimeter_scaled_width;
+    for (auto it = buried.begin(); it != buried.end();)
+        if (it->length() < min_len) {
+            visible.emplace_back(std::move(*it));
+            it = buried.erase(it);
+        } else
+            ++it;
 }
 
 static ExtrusionEntityCollection traverse_loops(const PerimeterGenerator &perimeter_generator, const PerimeterGeneratorLoops &loops, ThickPolylines &thin_walls,
@@ -137,8 +142,6 @@ static ExtrusionEntityCollection traverse_loops(const PerimeterGenerator &perime
         ExtrusionRole role;
         ExtrusionLoopRole loop_role;
         role = is_external ? erExternalPerimeter : erPerimeter;
-        if (is_external && perimeter_generator.is_color_interface(to_polyline(loop.polygon)))
-            role = erColorInterfacePerimeter;
         if (loop.is_internal_contour()) {
             // Note that we set loop role to ContourInternalPerimeter
             // also when loop is both internal and external (i.e.
@@ -208,15 +211,28 @@ static ExtrusionEntityCollection traverse_loops(const PerimeterGenerator &perime
 
             remain_polines = diff_pl({polygon}, lower_polygons_series_clipped);
 
-            if (!inside_polines.empty())
-                extrusion_paths_append(
-                    paths,
-                    std::move(inside_polines),
-                    role,
-                    extrusion_mm3_per_mm,
-                    extrusion_width,
-                    (float)perimeter_generator.layer_height);
-            
+            if (!inside_polines.empty()) {
+                // Orca: split supported external segments into buried color-interface and visible parts.
+                if (is_external && !perimeter_generator.neighbor_clip().empty()) {
+                    Polylines buried, visible;
+                    split_by_color_interface(inside_polines, perimeter_generator.neighbor_clip(),
+                                             perimeter_generator.ext_perimeter_flow.scaled_width(), buried, visible);
+                    if (!buried.empty())
+                        extrusion_paths_append(paths, std::move(buried), erColorInterfacePerimeter,
+                                               extrusion_mm3_per_mm, extrusion_width, (float)perimeter_generator.layer_height);
+                    if (!visible.empty())
+                        extrusion_paths_append(paths, std::move(visible), role,
+                                               extrusion_mm3_per_mm, extrusion_width, (float)perimeter_generator.layer_height);
+                } else
+                    extrusion_paths_append(
+                        paths,
+                        std::move(inside_polines),
+                        role,
+                        extrusion_mm3_per_mm,
+                        extrusion_width,
+                        (float)perimeter_generator.layer_height);
+            }
+
             // get 100% overhang paths by checking what parts of this loop fall
             // outside the grown lower slices (thus where the distance between
             // the loop centerline and original lower slices is >= half nozzle diameter
@@ -239,13 +255,28 @@ static ExtrusionEntityCollection traverse_loops(const PerimeterGenerator &perime
                 steep_overhang_hole    = true;
             }
 
-            ExtrusionPath path(role);
-            //BBS.
-            path.polyline = Polyline3(polygon.split_at_first_point());
-            path.mm3_per_mm = extrusion_mm3_per_mm;
-            path.width = extrusion_width;
-            path.height     = (float)perimeter_generator.layer_height;
-            paths.emplace_back(std::move(path));
+            // Orca: split external loops into buried color-interface and visible parts.
+            Polylines buried, visible;
+            if (is_external && !perimeter_generator.neighbor_clip().empty())
+                split_by_color_interface(Polylines{to_polyline(polygon)}, perimeter_generator.neighbor_clip(),
+                                         perimeter_generator.ext_perimeter_flow.scaled_width(), buried, visible);
+            if (!buried.empty()) {
+                extrusion_paths_append(paths, std::move(buried), erColorInterfacePerimeter,
+                                       extrusion_mm3_per_mm, extrusion_width, (float)perimeter_generator.layer_height);
+                if (!visible.empty())
+                    extrusion_paths_append(paths, std::move(visible), role,
+                                           extrusion_mm3_per_mm, extrusion_width, (float)perimeter_generator.layer_height);
+                Point start_pt = Point(paths.front().first_point().x(), paths.front().first_point().y());
+                chain_and_reorder_extrusion_paths(paths, &start_pt);
+            } else {
+                ExtrusionPath path(role);
+                //BBS.
+                path.polyline = Polyline3(polygon.split_at_first_point());
+                path.mm3_per_mm = extrusion_mm3_per_mm;
+                path.width = extrusion_width;
+                path.height     = (float)perimeter_generator.layer_height;
+                paths.emplace_back(std::move(path));
+            }
         }
 
         coll.append(ExtrusionLoop(std::move(paths), loop_role));
@@ -384,6 +415,26 @@ static ClipperLib_Z::Paths clip_extrusion(const ClipperLib_Z::Path& subject, con
     return clipped_paths;
 }
 
+// Orca: ClipperZ variant of split_by_color_interface() for the Arachne generator, keeping the
+// per-junction widths carried in z. Same rule: buried fragments shorter than twice the external
+// line width stay visible so the print speed does not flip-flop at transitions.
+static void split_by_color_interface(const ClipperLib_Z::Path &subject, const ClipperLib_Z::Paths &neighbor_clip, coord_t ext_perimeter_scaled_width,
+                                     ClipperLib_Z::Paths &buried, ClipperLib_Z::Paths &visible)
+{
+    ClipperLib_Z::Paths inside = clip_extrusion(subject, neighbor_clip, ClipperLib_Z::ctIntersection);
+    append(visible, clip_extrusion(subject, neighbor_clip, ClipperLib_Z::ctDifference));
+    const double min_len = 2. * ext_perimeter_scaled_width;
+    for (ClipperLib_Z::Path &fragment : inside) {
+        double len = 0.;
+        for (size_t i = 1; i < fragment.size(); ++i)
+            len += Vec2d(double(fragment[i].x() - fragment[i - 1].x()), double(fragment[i].y() - fragment[i - 1].y())).norm();
+        if (len < min_len)
+            visible.emplace_back(std::move(fragment));
+        else
+            buried.emplace_back(std::move(fragment));
+    }
+}
+
 struct PerimeterGeneratorArachneExtrusion
 {
     Arachne::ExtrusionLine* extrusion = nullptr;
@@ -398,6 +449,17 @@ static ExtrusionEntityCollection traverse_extrusions(const PerimeterGenerator& p
     bool overhangs_reverse = perimeter_generator.config->overhang_reverse &&
                              perimeter_generator.layer_id % 2 == 1;  // Only calculate overhang degree on even (from GUI POV) layers
 
+    // Orca: neighbor clip in ClipperZ form (z = 0, like the lower slices clip below) for splitting
+    // external perimeters into buried color-interface and visible parts.
+    ClipperLib_Z::Paths neighbor_clip_z;
+    for (const Polygon &poly : perimeter_generator.neighbor_clip()) {
+        neighbor_clip_z.emplace_back();
+        ClipperLib_Z::Path &out = neighbor_clip_z.back();
+        out.reserve(poly.points.size());
+        for (const Point &pt : poly.points)
+            out.emplace_back(pt.x(), pt.y(), 0);
+    }
+
     ExtrusionEntityCollection extrusion_coll;
     for (PerimeterGeneratorArachneExtrusion& pg_extrusion : pg_extrusions) {
         Arachne::ExtrusionLine* extrusion = pg_extrusion.extrusion;
@@ -406,8 +468,6 @@ static ExtrusionEntityCollection traverse_extrusions(const PerimeterGenerator& p
 
         const bool    is_external = extrusion->inset_idx == 0;
         ExtrusionRole role = is_external ? erExternalPerimeter : erPerimeter;
-        if (is_external && perimeter_generator.is_color_interface(to_polyline(Arachne::to_points(*extrusion))))
-            role = erColorInterfacePerimeter;
 
         const bool  is_contour = !extrusion->is_closed || pg_extrusion.is_contour;
         apply_fuzzy_skin(extrusion, perimeter_generator, is_contour);
@@ -442,8 +502,17 @@ static ExtrusionEntityCollection traverse_extrusions(const PerimeterGenerator& p
             }
 
             // get non-overhang paths by intersecting this loop with the grown lower slices
-            extrusion_paths_append(paths, clip_extrusion(extrusion_path, lower_slices_paths, ClipperLib_Z::ctIntersection), role,
-                                   is_external ? perimeter_generator.ext_perimeter_flow : perimeter_generator.perimeter_flow);
+            ClipperLib_Z::Paths supported = clip_extrusion(extrusion_path, lower_slices_paths, ClipperLib_Z::ctIntersection);
+            if (is_external && !neighbor_clip_z.empty()) {
+                // Orca: split supported external segments into buried color-interface and visible parts.
+                ClipperLib_Z::Paths buried, visible;
+                for (const ClipperLib_Z::Path &supported_path : supported)
+                    split_by_color_interface(supported_path, neighbor_clip_z, perimeter_generator.ext_perimeter_flow.scaled_width(), buried, visible);
+                extrusion_paths_append(paths, std::move(buried), erColorInterfacePerimeter, perimeter_generator.ext_perimeter_flow);
+                extrusion_paths_append(paths, std::move(visible), role, perimeter_generator.ext_perimeter_flow);
+            } else
+                extrusion_paths_append(paths, std::move(supported), role,
+                                       is_external ? perimeter_generator.ext_perimeter_flow : perimeter_generator.perimeter_flow);
 
             // Always reverse extrusion if use fuzzy skin: https://github.com/OrcaSlicer/OrcaSlicer/pull/2413#issuecomment-1769735357
             if (overhangs_reverse && perimeter_generator.has_fuzzy_skin) {
@@ -545,7 +614,29 @@ static ExtrusionEntityCollection traverse_extrusions(const PerimeterGenerator& p
                 steep_overhang_hole    = true;
             }
 
-            extrusion_paths_append(paths, *extrusion, role, is_external ? perimeter_generator.ext_perimeter_flow : perimeter_generator.perimeter_flow);
+            // Orca: split closed external loops into buried color-interface and visible parts. Open
+            // extrusions are left whole here; with overhang detection enabled (the default) they are
+            // split and reordered by the branch above.
+            bool split_done = false;
+            if (is_external && extrusion->is_closed && !neighbor_clip_z.empty()) {
+                ClipperLib_Z::Path extrusion_path;
+                extrusion_path.reserve(extrusion->size());
+                for (const Arachne::ExtrusionJunction &ej : extrusion->junctions)
+                    extrusion_path.emplace_back(ej.p.x(), ej.p.y(), ej.w);
+                ClipperLib_Z::Paths buried, visible;
+                split_by_color_interface(extrusion_path, neighbor_clip_z, perimeter_generator.ext_perimeter_flow.scaled_width(), buried, visible);
+                if (!buried.empty()) {
+                    extrusion_paths_append(paths, std::move(buried), erColorInterfacePerimeter, perimeter_generator.ext_perimeter_flow);
+                    extrusion_paths_append(paths, std::move(visible), role, perimeter_generator.ext_perimeter_flow);
+                    if (!paths.empty()) {
+                        Point start_point = paths.front().first_point();
+                        chain_and_reorder_extrusion_paths(paths, &start_point);
+                    }
+                    split_done = true;
+                }
+            }
+            if (!split_done)
+                extrusion_paths_append(paths, *extrusion, role, is_external ? perimeter_generator.ext_perimeter_flow : perimeter_generator.perimeter_flow);
         }
 
         // Append paths to collection.

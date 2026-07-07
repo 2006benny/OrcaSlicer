@@ -5113,7 +5113,9 @@ LayerResult GCode::process_layer(
                             auto inner_perimeters = std::make_unique<ExtrusionEntityCollection>();
                             for (const ExtrusionEntity *entity : extrusions->entities) {
                                 const ExtrusionRole role = entity->role();
-                                if (role == erExternalPerimeter || role == erOverhangPerimeter)
+                                // Color interface perimeters are the outermost loop of their region, so they
+                                // belong to the outer wall filament. Dropping them here would lose walls.
+                                if (role == erExternalPerimeter || role == erOverhangPerimeter || role == erColorInterfacePerimeter)
                                     outer_perimeters->append(*entity);
                                 else if (role == erPerimeter)
                                     inner_perimeters->append(*entity);
