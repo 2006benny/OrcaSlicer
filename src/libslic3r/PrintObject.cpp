@@ -1432,7 +1432,6 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "small_perimeter_speed"
             || opt_key == "small_perimeter_threshold"
             || opt_key == "color_interface_speed"
-            || opt_key == "color_interface_transition_length"
             || opt_key == "small_support_perimeter_speed"
             || opt_key == "small_support_perimeter_threshold"
             || opt_key == "sparse_infill_speed"

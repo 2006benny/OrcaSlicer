@@ -5776,89 +5776,6 @@ static std::unique_ptr<EdgeGrid::Grid> calculate_layer_edge_grid(const Layer& la
     return out;
 }
 
-// Orca: blend the speed between visible outer wall and buried color interface segments of a loop.
-// The entry/exit of each color interface path adjacent to an external perimeter is split into short
-// constant-speed steps whose speeds are interpolated between the outer wall speed and the color
-// interface speed. forced_speeds is aligned with the resulting paths; -1 keeps the role-based speed.
-static void add_color_interface_speed_ramps(ExtrusionPaths &paths, std::vector<double> &forced_speeds,
-                                            const double transition_length, const double outer_speed, const double ci_speed)
-{
-    const size_t n = paths.size();
-    std::vector<ExtrusionRole> roles(n);
-    for (size_t i = 0; i < n; ++i)
-        roles[i] = paths[i].role();
-
-    ExtrusionPaths      out;
-    std::vector<double> out_speeds;
-    out.reserve(n);
-    out_speeds.reserve(n);
-    for (size_t i = 0; i < n; ++i) {
-        ExtrusionPath &path = paths[i];
-        // The loop is a closed cycle, so the neighbors wrap around the seam.
-        const bool ramp_in  = roles[i] == erColorInterfacePerimeter && roles[(i + n - 1) % n] == erExternalPerimeter;
-        const bool ramp_out = roles[i] == erColorInterfacePerimeter && roles[(i + 1) % n] == erExternalPerimeter;
-        if (!ramp_in && !ramp_out) {
-            out.emplace_back(std::move(path));
-            out_speeds.emplace_back(-1.);
-            continue;
-        }
-        const double len  = path.length();
-        double       lin  = ramp_in ? transition_length : 0.;
-        double       lout = ramp_out ? transition_length : 0.;
-        if (lin + lout > len) {
-            const double f = len / (lin + lout);
-            lin *= f;
-            lout *= f;
-        }
-
-        Polyline3 remaining = std::move(path.polyline);
-        bool      ok        = true;
-        auto emit_piece = [&](Polyline3 &&piece, double piece_speed) {
-            if (piece.points.size() < 2)
-                return;
-            ExtrusionPath piece_path = path;
-            piece_path.polyline = std::move(piece);
-            out.emplace_back(std::move(piece_path));
-            out_speeds.emplace_back(piece_speed);
-        };
-        // One constant-speed step per ~2 mm of ramp, capped to keep the gcode compact.
-        auto emit_ramp = [&](double zone_len, bool entering) {
-            const int steps = std::clamp(int(unscale<double>(zone_len) / 2.), 2, 6);
-            for (int k = 0; k < steps && ok; ++k) {
-                Polyline3 piece, rest;
-                const double step_len = std::min(zone_len / steps, remaining.length());
-                if (step_len < SCALED_EPSILON)
-                    break;
-                if (!(ok = remaining.split_at_length(step_len, &piece, &rest)))
-                    break;
-                const double t            = (k + 0.5) / steps; // 0..1 along the ramp
-                const double toward_outer = entering ? 1. - t : t;
-                emit_piece(std::move(piece), ci_speed + (outer_speed - ci_speed) * toward_outer);
-                remaining = std::move(rest);
-            }
-        };
-        if (ramp_in)
-            emit_ramp(lin, true);
-        if (ok && ramp_out) {
-            if (remaining.length() > lout + SCALED_EPSILON) {
-                Polyline3 cruise, rest;
-                if ((ok = remaining.split_at_length(remaining.length() - lout, &cruise, &rest))) {
-                    emit_piece(std::move(cruise), -1.);
-                    remaining = std::move(rest);
-                }
-            }
-            if (ok)
-                emit_ramp(remaining.length(), false);
-        }
-        // Whatever was not consumed (nothing on success beyond the final point, or the untouched
-        // remainder if a split failed) keeps the plain role-based speed.
-        if (remaining.length() > SCALED_EPSILON)
-            emit_piece(std::move(remaining), -1.);
-    }
-    paths        = std::move(out);
-    forced_speeds = std::move(out_speeds);
-}
-
 std::string GCode::extrude_loop(const ExtrusionLoop&        loop_ref,
                                 const std::string&          description,
                                 double                      speed,
@@ -6033,27 +5950,8 @@ std::string GCode::extrude_loop(const ExtrusionLoop&        loop_ref,
     // Orca: end of multipath average mm3_per_mm value calculation
     
     if (!enable_seam_slope) {
-        // Orca: blend the speed between visible outer wall and buried color interface segments
-        // over color_interface_transition_length instead of switching it abruptly.
-        std::vector<double> forced_speeds;
-        if (speed == -1 && small_peri_speed <= 0) {
-            bool has_color_interface = false, has_external = false;
-            for (const ExtrusionPath &path : paths) {
-                has_color_interface |= path.role() == erColorInterfacePerimeter;
-                has_external        |= path.role() == erExternalPerimeter;
-            }
-            if (has_color_interface && has_external) {
-                const double transition_length = scale_(NOZZLE_CONFIG(color_interface_transition_length));
-                const double outer_speed       = NOZZLE_CONFIG(outer_wall_speed);
-                const double ci_speed          = NOZZLE_CONFIG(color_interface_speed).get_abs_value(NOZZLE_CONFIG(inner_wall_speed));
-                if (transition_length > 0. && outer_speed > 0. && ci_speed > 0.)
-                    add_color_interface_speed_ramps(paths, forced_speeds, transition_length, outer_speed, ci_speed);
-            }
-        }
-        for (size_t i = 0; i < paths.size(); ++i) {
-            const ExtrusionPath &path = paths[i];
-            const double path_speed = i < forced_speeds.size() && forced_speeds[i] >= 0. ? forced_speeds[i] : speed_for_path(path);
-            gcode += this->_extrude(path, description, path_speed);
+        for (const ExtrusionPath& path : paths) {
+            gcode += this->_extrude(path, description, speed_for_path(path));
             // Orca: Adaptive PA - dont adapt PA after the first multipath extrusion is completed
             // as we have already set the PA value to the average flow over the totality of the path
             // in the first extrude move

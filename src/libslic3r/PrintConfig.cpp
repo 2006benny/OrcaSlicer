@@ -2195,18 +2195,6 @@ void PrintConfigDef::init_fff_params()
     def->nullable = true;
     def->set_default_value(new ConfigOptionFloatsOrPercentsNullable{FloatOrPercent(100, true)});
 
-    def = this->add("color_interface_transition_length", coFloats);
-    def->label = L("Color interface transition length");
-    def->category = L("Speed");
-    def->tooltip = L("Length over which the print speed is gradually blended between the outer wall speed "
-                     "and the color interface speed where a wall transitions between visible and buried "
-                     "segments. Set to 0 to switch the speed immediately at the transition.");
-    def->sidetext = L("mm");
-    def->min = 0;
-    def->mode = comAdvanced;
-    def->nullable = true;
-    def->set_default_value(new ConfigOptionFloatsNullable{5});
-
     def = this->add("small_perimeter_threshold", coFloats);
     def->label = L("Small perimeters threshold");
     def->category = L("Speed");
@@ -8398,7 +8386,6 @@ std::set<std::string> print_options_with_variant = {
     "small_perimeter_speed",  //coFloatsOrPercents
     "small_perimeter_threshold",
     "color_interface_speed",  //coFloatsOrPercents
-    "color_interface_transition_length",
     "sparse_infill_speed",
     "internal_solid_infill_speed",
     "top_surface_speed",
