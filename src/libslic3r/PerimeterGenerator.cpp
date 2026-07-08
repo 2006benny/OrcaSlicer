@@ -127,9 +127,10 @@ void PerimeterGenerator::init_neighbor_clip()
 }
 
 // Orca: split external perimeter centerline segments into buried color-interface parts (inside the
-// grown neighbor regions) and visible parts. The open ends of each buried fragment are trimmed back
-// by two external line widths so the visible outer wall extends past the corner and covers the line
-// ends; cores too short to be worth a speed change stay visible as well.
+// grown neighbor regions) and visible parts. Buried fragments shorter than twice the external line
+// width stay visible so the print speed does not flip-flop at transitions; no other end handling is
+// needed, since the printer already decelerates through the corner every color interface makes with
+// the visible wall.
 static void split_by_color_interface(const Polylines &subject, const Polygons &neighbor_clip, coord_t ext_perimeter_scaled_width,
                                      Polylines &buried, Polylines &visible)
 {
@@ -137,8 +138,8 @@ static void split_by_color_interface(const Polylines &subject, const Polygons &n
     visible = diff_pl(subject, neighbor_clip);
     // Rejoin buried fragments split at a subject seam (Clipper cuts closed subjects at their first
     // point). Real buried fragments are always separated by visible zones, so exactly coincident
-    // endpoints can only come from such a cut; without this the end trim below would land in the
-    // middle of a buried stretch instead of at the visible corners.
+    // endpoints can only come from such a cut; without this a buried stretch containing the seam
+    // would be measured as two short fragments.
     for (bool merged = true; merged;) {
         merged = false;
         for (size_t i = 0; i < inside.size() && !merged; ++i)
@@ -150,24 +151,12 @@ static void split_by_color_interface(const Polylines &subject, const Polygons &n
                 merged = true;
             }
     }
-    const double end_trim = 2. * ext_perimeter_scaled_width;
     const double min_core = 2. * ext_perimeter_scaled_width;
     for (Polyline &fragment : inside) {
-        // A fragment covering a whole closed loop has no exposed ends, keep it buried as-is.
-        if (fragment.first_point() == fragment.last_point()) {
+        // A fragment covering a whole closed loop (first == last point) is always worth keeping.
+        if (fragment.first_point() == fragment.last_point() || fragment.length() >= min_core)
             buried.emplace_back(std::move(fragment));
-            continue;
-        }
-        if (fragment.length() < 2. * end_trim + min_core) {
-            visible.emplace_back(std::move(fragment));
-            continue;
-        }
-        Polyline head, rest, core, tail;
-        if (fragment.split_at_length(end_trim, &head, &rest) && rest.split_at_length(rest.length() - end_trim, &core, &tail)) {
-            visible.emplace_back(std::move(head));
-            visible.emplace_back(std::move(tail));
-            buried.emplace_back(std::move(core));
-        } else
+        else
             visible.emplace_back(std::move(fragment));
     }
 }
@@ -471,35 +460,8 @@ static double zpath_length(const ClipperLib_Z::Path &path)
     return len;
 }
 
-// Orca: cut a ClipperZ path at arc length `len` from its start; head receives [0, len], tail the
-// remainder. The z coordinate (per-junction width) is interpolated at the cut point.
-static void split_zpath_at_length(const ClipperLib_Z::Path &path, double len, ClipperLib_Z::Path &head, ClipperLib_Z::Path &tail)
-{
-    head.clear();
-    tail.clear();
-    head.push_back(path.front());
-    for (size_t i = 1; i < path.size(); ++i) {
-        const Vec2d  seg(double(path[i].x() - path[i - 1].x()), double(path[i].y() - path[i - 1].y()));
-        const double seg_len = seg.norm();
-        if (seg_len < len) {
-            head.push_back(path[i]);
-            len -= seg_len;
-        } else {
-            const double t = seg_len <= 0. ? 0. : len / seg_len;
-            const ClipperLib_Z::IntPoint cut(coord_t(double(path[i - 1].x()) + seg.x() * t),
-                                             coord_t(double(path[i - 1].y()) + seg.y() * t),
-                                             coord_t(double(path[i - 1].z()) + double(path[i].z() - path[i - 1].z()) * t));
-            head.push_back(cut);
-            tail.push_back(cut);
-            tail.insert(tail.end(), path.begin() + i, path.end());
-            return;
-        }
-    }
-}
-
 // Orca: ClipperZ variant of split_by_color_interface() for the Arachne generator, keeping the
-// per-junction widths carried in z. Same rules as the Polylines variant: trim the open ends of
-// buried fragments so the visible outer wall covers the transition, drop too-short cores.
+// per-junction widths carried in z. Same rules as the Polylines variant.
 static void split_by_color_interface(const ClipperLib_Z::Path &subject, const ClipperLib_Z::Paths &neighbor_clip, coord_t ext_perimeter_scaled_width,
                                      ClipperLib_Z::Paths &buried, ClipperLib_Z::Paths &visible)
 {
@@ -518,27 +480,16 @@ static void split_by_color_interface(const ClipperLib_Z::Path &subject, const Cl
                 merged = true;
             }
     }
-    const double end_trim = 2. * ext_perimeter_scaled_width;
     const double min_core = 2. * ext_perimeter_scaled_width;
     for (ClipperLib_Z::Path &fragment : inside) {
         if (fragment.size() < 2)
             continue;
-        // A fragment covering a whole closed loop has no exposed ends, keep it buried as-is.
-        if (fragment.front().x() == fragment.back().x() && fragment.front().y() == fragment.back().y()) {
+        // A fragment covering a whole closed loop (first == last point) is always worth keeping.
+        const bool closed = fragment.front().x() == fragment.back().x() && fragment.front().y() == fragment.back().y();
+        if (closed || zpath_length(fragment) >= min_core)
             buried.emplace_back(std::move(fragment));
-            continue;
-        }
-        const double len = zpath_length(fragment);
-        if (len < 2. * end_trim + min_core) {
+        else
             visible.emplace_back(std::move(fragment));
-            continue;
-        }
-        ClipperLib_Z::Path head, rest, core, tail;
-        split_zpath_at_length(fragment, end_trim, head, rest);
-        split_zpath_at_length(rest, len - 2. * end_trim, core, tail);
-        visible.emplace_back(std::move(head));
-        visible.emplace_back(std::move(tail));
-        buried.emplace_back(std::move(core));
     }
 }
 
