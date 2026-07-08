@@ -78,11 +78,10 @@ public:
     const ExPolygons            *upper_slices;
     const SurfaceCollection     *upper_slices_same_region;
     const ExPolygons            *lower_slices;
-    // Orca: slices of all other regions of the same layer (different color/config). External
-    // perimeters coinciding with them are buried color interfaces, not visible outer walls.
+    // Orca: slices of all other regions of the same layer (different color/config); external
+    // perimeters coinciding with them are buried color interfaces.
     const ExPolygons            *neighbor_region_slices = nullptr;
-    // Orca: full outline of the current layer (lslices, computed before the multi-material
-    // segmentation split it into color regions), used to keep walls close to air visible.
+    // Orca: outline of the current layer (lslices), the air reference of the detection.
     const ExPolygons            *layer_slices = nullptr;
     double                       layer_height;
     int                          layer_id;
@@ -155,8 +154,7 @@ public:
     //BBS
     double      smaller_width_ext_mm3_per_mm()   const { return m_ext_mm3_per_mm_smaller_width; }
     Polygons    lower_slices_polygons() const { return m_lower_slices_polygons; }
-    // Orca: neighbor_region_slices grown to reach external perimeter centerlines, see init_neighbor_clip().
-    // External perimeter segments falling inside are buried color interfaces.
+    // Orca: detection zone for buried color-interface walls, see init_neighbor_clip().
     const Polygons& neighbor_clip() const { return m_neighbor_clip; }
 
 private:
